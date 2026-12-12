@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NGP — Panel</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+  body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#f1f5f9;}
+  .wa{background:#25d366;} .wa:active{background:#1eb257;}
+  .card{background:#fff;border:1px solid #e2e8f0;border-radius:14px;}
+  .done{opacity:.55;}
+  .tab-on{background:#1e3a8a;color:#fff;}
+  input,textarea,select{outline:none;}
+  input:focus,textarea:focus{border-color:#1e3a8a;box-shadow:0 0 0 2px #dbeafe;}
+</style>
+</head>
+<body class="min-h-screen">
+<div id="app" class="max-w-xl mx-auto"></div>
+
+<script>
+const SUPABASE_URL='https://lsdpajgqywzsyfvcnkwz.supabase.co';
+const SUPABASE_KEY='sb_publishable_5coPykGB0MOOTCTliukoMQ_XV1FdjVI';
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+const $=s=>document.querySelector(s);
+const app=$('#app');
+const esc=s=>(s==null?'':String(s)).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const LS={get:(k,d)=>{try{return localStorage.getItem(k)??d}catch(e){return d}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
+
+let USER=null, ROL=null, ZONA=null, NOMBRE=null;   // sesión
+let VISTA='contactar';      // contactar | directorio | mensaje
+let ZONA_SEL=null;          // admin: zona elegida
+let DATOS=[], MSG='', DIR=[];
+
+// ---------- arranque ----------
+(async()=>{
+  const {data:{session}} = await sb.auth.getSession();
+  if(session){ await entrar(session); } else { pantallaLogin(); }
+})();
+
+function sesionDatos(session){
+  USER=session.user;
+  const m=USER.app_metadata||{};
+  ROL=m.rol||'coordinador'; ZONA=m.zona||'';
+  NOMBRE=(USER.user_metadata||{}).nombre||USER.email;
+}
+
+// ---------- LOGIN ----------
+function pantallaLogin(msg){
+  app.innerHTML=`
+  <div class="min-h-screen flex items-center justify-center p-5">
+    <div class="card w-full max-w-sm p-7 shadow-sm">
+      <div class="text-center mb-5">
+        <div class="inline-flex items-center gap-2 text-[11px] font-bold tracking-widest text-blue-900">
+          <span class="w-2 h-2 rounded-full bg-blue-900"></span>NUEVA GENERACIÓN POLÍTICA</div>
+        <h1 class="text-2xl font-bold mt-2 text-slate-800">Panel de equipo</h1>
+        <p class="text-slate-500 text-sm mt-1">Ingresa con tu usuario y clave.</p>
+      </div>
+      ${msg?`<div class="bg-red-50 text-red-700 text-sm rounded-lg p-2 mb-3">${esc(msg)}</div>`:''}
+      <label class="text-xs font-semibold text-slate-600">Usuario</label>
+      <input id="u" class="w-full border border-slate-300 rounded-lg px-3 py-2 mb-3 mt-1" placeholder="ej. callao" autocapitalize="none" autocomplete="username">
+      <label class="text-xs font-semibold text-slate-600">Clave</label>
+      <input id="p" type="password" class="w-full border border-slate-300 rounded-lg px-3 py-2 mt-1" placeholder="••••••••" autocomplete="current-password">
+      <button id="btn" class="w-full bg-blue-900 text-white font-bold rounded-lg py-2.5 mt-5">Ingresar</button>
+    </div>
+  </div>`;
+  const go=async()=>{
+    const u=$('#u').value.trim().toLowerCase(), p=$('#p').value;
+    if(!u||!p){ return; }
+    $('#btn').textContent='Ingresando...'; $('#btn').disabled=true;
+    const email = u.includes('@')? u : u+'@ngp.pe';
+    const {data,error}=await sb.auth.signInWithPassword({email,password:p});
+    if(error){ pantallaLogin('Usuario o clave incorrectos.'); return; }
+    await entrar(data.session);
+  };
+  $('#btn').onclick=go;
+  $('#p').addEventListener('keydown',e=>{if(e.key==='Enter')go();});
+}
+
+// ---------- CONFIDENCIALIDAD ----------
+function pantallaConfidencialidad(sigue){
+  app.innerHTML=`
+  <div class="min-h-screen flex items-center justify-center p-5">
+    <div class="card w-full max-w-md p-6 shadow-sm">
+      <h2 class="text-lg font-bold text-slate-800 mb-2">Compromiso de confidencialidad</h2>
+      <p class="text-sm text-slate-600 leading-relaxed">Como parte del equipo de Nueva Generación Política (NGP), accedo a datos personales de simpatizantes (nombre, teléfono y motivación) con el único fin de darles la bienvenida e integrarlos a su zona.</p>
+      <ul class="text-sm text-slate-600 leading-relaxed list-disc pl-5 mt-2 space-y-1">
+        <li>No comparto, copio ni uso estos datos para otro fin.</li>
+        <li>No los entrego a terceros ajenos a NGP.</li>
+        <li>Entiendo que su uso indebido vulnera la Ley 29733 de Protección de Datos Personales.</li>
+      </ul>
+      <label class="flex items-center gap-2 mt-4 text-sm text-slate-700"><input type="checkbox" id="ok" class="w-5 h-5 accent-blue-900"> Acepto y me comprometo.</label>
+      <button id="acc" class="w-full bg-blue-900 text-white font-bold rounded-lg py-2.5 mt-4 disabled:opacity-40" disabled>Continuar</button>
+    </div>
+  </div>`;
+  $('#ok').onchange=e=>$('#acc').disabled=!e.target.checked;
+  $('#acc').onclick=()=>{ LS.set('ngp_conf_'+USER.id,'1'); sigue(); };
+}
+
+// ---------- ENTRAR ----------
+async function entrar(session){
+  sesionDatos(session);
+  if(LS.get('ngp_conf_'+USER.id,'')!=='1'){ pantallaConfidencialidad(()=>cargarYver()); return; }
+  cargarYver();
+}
+
+async function cargarYver(){
+  app.innerHTML=`<div class="p-10 text-center text-slate-400">Cargando…</div>`;
+  if(ROL==='admin' && !ZONA_SEL){ ZONA_SEL='*'; }
+  await Promise.all([cargarPendientes(), cargarMensaje(), cargarDirectorio()]);
+  render();
+}
+
+async function cargarPendientes(){
+  let q=sb.from('pendientes').select('*').order('nuevo',{ascending:false}).order('nombre');
+  const {data,error}=await q;
+  DATOS=error?[]:(data||[]);
+}
+async function cargarMensaje(){
+  const zonaMsg=(ROL==='admin')?(ZONA_SEL==='*'?null:ZONA_SEL):ZONA;
+  if(!zonaMsg){ MSG=''; return; }
+  const {data}=await sb.from('mensajes_zona').select('mensaje').eq('grupo',zonaMsg).maybeSingle();
+  MSG=data?data.mensaje:'';
+}
+async function cargarDirectorio(){
+  const {data}=await sb.from('directorio').select('*').order('orden');
+  DIR=data||[];
+}
+
+// ---------- WhatsApp ----------
+function buildMsg(p){
+  const base=MSG||('Hola {nombre}, te saluda Nueva Generación Política. Te comparto el enlace de tu zona: {link}');
+  return base.replace(/\{nombre\}/g,(p.nombre||'').split(' ')[0]||p.nombre||'')
+             .replace(/\{zona\}/g,p.grupo||'')
+             .replace(/\{link\}/g,p.link||'');
+}
+
+// ---------- RENDER ----------
+function filtroZonaAdmin(list){
+  if(ROL!=='admin') return list;
+  if(ZONA_SEL==='*') return list;
+  return list.filter(p=>p.grupo===ZONA_SEL);
+}
+
+function render(){
+  const zonas=[...new Set(DATOS.map(p=>p.grupo))].sort();
+  const base=filtroZonaAdmin(DATOS);
+  const hechos=base.filter(p=>p.contactado).length;
+  app.innerHTML=`
+  <div class="min-h-screen">
+    <header class="bg-blue-900 text-white px-4 py-3 flex items-center gap-3 sticky top-0 z-10">
+      <div class="font-bold">NGP · Panel</div>
+      <div class="text-xs bg-blue-800 rounded-full px-2 py-0.5">${esc(ROL==='admin'?'Admin':('Zona: '+ZONA))}</div>
+      <button id="salir" class="ml-auto text-xs underline">Salir</button>
+    </header>
+
+    ${ROL==='admin'?`
+    <div class="px-4 pt-3">
+      <label class="text-xs font-semibold text-slate-500">Ver zona</label>
+      <select id="zsel" class="w-full border border-slate-300 rounded-lg px-3 py-2 mt-1 bg-white">
+        <option value="*">Todas (${DATOS.length})</option>
+        ${zonas.map(z=>`<option value="${esc(z)}" ${ZONA_SEL===z?'selected':''}>${esc(z)} (${DATOS.filter(p=>p.grupo===z).length})</option>`).join('')}
+      </select>
+    </div>`:''}
+
+    <nav class="flex gap-2 px-4 py-3">
+      ${['contactar','directorio','mensaje'].map(v=>`<button data-v="${v}" class="px-3 py-1.5 rounded-full text-sm font-semibold ${VISTA===v?'tab-on':'bg-white text-slate-600 border border-slate-200'}">${({contactar:'Contactar',directorio:'Directorio',mensaje:'Mensaje'})[v]}</button>`).join('')}
+    </nav>
+
+    <main class="px-4 pb-24">
+      ${VISTA==='contactar'?vistaContactar(base,hechos):''}
+      ${VISTA==='directorio'?vistaDirectorio():''}
+      ${VISTA==='mensaje'?vistaMensaje():''}
+    </main>
+  </div>`;
+
+  $('#salir').onclick=async()=>{ await sb.auth.signOut(); location.reload(); };
+  const zs=$('#zsel'); if(zs) zs.onchange=async e=>{ ZONA_SEL=e.target.value; await cargarMensaje(); render(); };
+  app.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>{ VISTA=b.dataset.v; render(); });
+  if(VISTA==='contactar') cablearContactar();
+  if(VISTA==='mensaje') cablearMensaje();
+}
+
+function vistaContactar(list,hechos){
+  if(!list.length) return `<div class="text-center text-slate-400 py-16">No hay pendientes en esta zona. 🎉</div>`;
+  const pct=Math.round(hechos/list.length*100);
+  return `
+  <div class="card p-3 mb-3 flex items-center gap-3">
+    <div class="text-sm font-semibold text-slate-700">${hechos}/${list.length} contactados</div>
+    <div class="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden"><div class="h-full bg-green-500" style="width:${pct}%"></div></div>
+  </div>
+  ${list.map(p=>tarjeta(p)).join('')}`;
+}
+
+function tarjeta(p){
+  const tel=(p.tel||'').replace(/\D/g,'');
+  const wa=tel?`https://wa.me/${tel}?text=${encodeURIComponent(buildMsg(p))}`:'';
+  return `<div class="card p-4 mb-3 ${p.contactado?'done':''}">
+    <div class="flex items-center gap-2 flex-wrap">
+      <span class="font-bold text-[15px] text-slate-800">${esc(p.nombre)}</span>
+      ${p.nuevo?'<span class="text-[10px] font-bold bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full">NUEVO</span>':''}
+      ${p.estado==='sin correo'?'<span class="text-[10px] font-bold bg-slate-100 text-slate-500 px-2 py-0.5 rounded-full">sin correo</span>':''}
+    </div>
+    <div class="text-slate-500 text-xs mt-0.5">📍 ${esc(p.zona||'')}${p.distrito?' / '+esc(p.distrito):''}</div>
+    <div class="text-slate-700 text-sm mt-1">📞 ${esc(p.tel||'—')}</div>
+    ${p.motivo?`<div class="text-slate-500 text-xs mt-2 bg-slate-50 rounded-lg p-2 leading-snug"><span class="font-semibold text-slate-600">Por qué quiere participar:</span> ${esc(p.motivo)}</div>`:''}
+    <div class="flex flex-wrap gap-2 mt-3 items-center">
+      ${wa?`<a href="${wa}" target="_blank" rel="noopener" class="wa text-white text-sm font-bold rounded-lg px-3 py-2">WhatsApp</a>`:'<span class="text-xs text-slate-400">sin teléfono</span>'}
+      ${p.link?`<a href="${esc(p.link)}" target="_blank" rel="noopener" class="bg-blue-50 text-blue-700 text-sm font-semibold rounded-lg px-3 py-2">Chat de zona</a>`:''}
+      <label class="ml-auto flex items-center gap-2 text-sm font-semibold ${p.contactado?'text-green-600':'text-slate-500'} cursor-pointer">
+        <input type="checkbox" data-done="${esc(p.id)}" ${p.contactado?'checked':''} class="w-5 h-5 accent-green-600">${p.contactado?'Contactado':'Marcar'}
+      </label>
+    </div>
+  </div>`;
+}
+
+function cablearContactar(){
+  app.querySelectorAll('[data-done]').forEach(ch=>ch.onchange=async()=>{
+    const id=ch.dataset.done, val=ch.checked;
+    const p=DATOS.find(x=>x.id===id); if(p) p.contactado=val;
+    render();
+    const {error}=await sb.from('pendientes').update({
+      contactado:val, contactado_en: val?new Date().toISOString():null, contactado_por: val?NOMBRE:null
+    }).eq('id',id);
+    if(error){ if(p) p.contactado=!val; render(); alert('No se pudo guardar. Reintenta.'); }
+  });
+}
+
+function vistaDirectorio(){
+  if(!DIR.length) return `<div class="text-center text-slate-400 py-16">El directorio aún no tiene datos.<br>Se completará con los coordinadores y líderes.</div>`;
+  const porZona={};
+  DIR.forEach(d=>{(porZona[d.zona||'General']=porZona[d.zona||'General']||[]).push(d);});
+  return Object.entries(porZona).map(([z,gente])=>`
+    <div class="mb-4">
+      <div class="text-xs font-bold text-slate-400 uppercase tracking-wide mb-2">${esc(z)}</div>
+      ${gente.map(d=>`<div class="card p-3 mb-2">
+        <div class="font-bold text-slate-800">${esc(d.nombre)}</div>
+        <div class="text-sm text-slate-500">${esc(d.rol||'')}${d.comision?' · '+esc(d.comision):''}</div>
+        ${d.contacto?`<div class="text-sm text-blue-700 mt-1">${esc(d.contacto)}</div>`:''}
+      </div>`).join('')}
+    </div>`).join('');
+}
+
+function vistaMensaje(){
+  if(ROL==='admin' && ZONA_SEL==='*') return `<div class="text-center text-slate-400 py-16">Elige una zona arriba para ver y editar su mensaje.</div>`;
+  const zonaMsg=(ROL==='admin')?ZONA_SEL:ZONA;
+  return `
+  <div class="card p-4">
+    <div class="text-sm font-semibold text-slate-700 mb-1">Mensaje de bienvenida — ${esc(zonaMsg)}</div>
+    <p class="text-xs text-slate-500 mb-2">Usa <b>{nombre}</b> y <b>{link}</b>; se reemplazan solos al enviar por WhatsApp.</p>
+    <textarea id="msg" rows="6" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">${esc(MSG)}</textarea>
+    <button id="guardar" class="bg-blue-900 text-white font-bold rounded-lg px-4 py-2 mt-3">Guardar</button>
+    <span id="msgok" class="text-sm text-green-600 ml-2"></span>
+  </div>`;
+}
+
+function cablearMensaje(){
+  const g=$('#guardar'); if(!g) return;
+  g.onclick=async()=>{
+    const zonaMsg=(ROL==='admin')?ZONA_SEL:ZONA;
+    const texto=$('#msg').value;
+    g.textContent='Guardando...'; g.disabled=true;
+    const {error}=await sb.from('mensajes_zona').upsert({grupo:zonaMsg,mensaje:texto});
+    g.textContent='Guardar'; g.disabled=false;
+    if(error){ $('#msgok').textContent='Error al guardar'; $('#msgok').className='text-sm text-red-600 ml-2'; }
+    else{ MSG=texto; $('#msgok').textContent='Guardado ✓'; setTimeout(()=>{if($('#msgok'))$('#msgok').textContent='';},1500); }
+  };
+}
+</script>
+</body>
+</html>
